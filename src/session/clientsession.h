@@ -75,6 +75,8 @@ class ClientSession : public SocketSession {
 
     bool prepare_session();
     void request_remote();
+    bool retry_legacy();
+    void reconnect_legacy();
 
     _define_simple_getter_setter(Status, status) _define_simple_getter_setter(bool, first_packet_recv);
     _define_getter(boost::asio::ip::tcp::socket&, in_socket) _define_getter(boost::asio::streambuf&, out_write_buf);
