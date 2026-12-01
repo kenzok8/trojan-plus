@@ -20,7 +20,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 
-cmake_minimum_required(VERSION 3.7.2)
+cmake_minimum_required(VERSION 3.16)
 
 project(trojan CXX C)
 set(CMAKE_CXX_STANDARD 17)
@@ -163,8 +163,11 @@ if(${Microsoft.GSL_FOUND})
   message(STATUS "Found the Guidelines Support Library: ${Microsoft.GSL_DIR}")
   target_link_libraries(trojan Microsoft.GSL::GSL)
 else()
+  # GSL 4.0.0 still provides the used API (gsl::at moved from <gsl/at> to
+  # <gsl/util>, gsl::span unchanged); all sources include the <gsl/gsl>
+  # umbrella header, so no code change is needed.
   set(GSL_URL https://github.com/Microsoft/GSL)
-  set(GSL_VERSION 0f6dbc9)
+  set(GSL_VERSION v4.0.0)
   message(STATUS "Using and shipping ${GSL_URL} version ${GSL_VERSION}")
   set(GSL_DIR ${CMAKE_CURRENT_BINARY_DIR}/external/GSL)
   if(NOT EXISTS ${GSL_DIR})
@@ -206,7 +209,7 @@ else()
         add_definitions(-DBOOST_DATE_TIME_NO_LIB)
     endif()
 
-    find_package(OpenSSL 1.1.0 REQUIRED)
+    find_package(OpenSSL 3.0 REQUIRED)
     include_directories(${OPENSSL_INCLUDE_DIR})
     target_link_libraries(trojan ${OPENSSL_LIBRARIES})
 endif()

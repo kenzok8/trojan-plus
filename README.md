@@ -26,9 +26,9 @@ Trojan plus project's best running environment is Linux system in NAT mode (migh
   - GNU gcc 7.0.0+ in linux
   - or Visual Studio 2017(15.7)+ in Windows
   - or Clang 5+ (XCode 6+) in MacOS
-* [CMake](https://cmake.org/) >= 3.7.2
+* [CMake](https://cmake.org/) >= 3.16
 * [Boost](http://www.boost.org/) >= 1.72.0 ( 1.73.0 recommend )
-* [OpenSSL](https://www.openssl.org/) >= 1.1.0 ( 1.1.1g recommend)
+* [OpenSSL](https://www.openssl.org/) >= 3.0
 * [libmysqlclient](https://downloads.mariadb.org)
 
 Here is a [compiling guide](https://github.com/Trojan-Plus-Group/trojan-plus/wiki/Compiling) to guide you compiling trojan plus in CentOS, you can copy and modify it for your system.

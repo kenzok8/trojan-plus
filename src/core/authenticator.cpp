@@ -103,10 +103,14 @@ Authenticator::~Authenticator() {
 
 #else // ENABLE_MYSQL
 
+// No MySQL support compiled in: fail closed. (Unreachable in practice —
+// Service only constructs an Authenticator when the config enables MySQL,
+// and then logs "MySQL is not supported" instead — but a stub that accepts
+// every password must never become the fallback authenticator.)
 Authenticator::Authenticator(const Config&) {}
-bool Authenticator::auth(const string&) { return true; }
+bool Authenticator::auth(const string&) { return false; }
 void Authenticator::record(const string&, uint64_t, uint64_t) {}
-bool Authenticator::is_valid_password(const string&) { return true; }
+bool Authenticator::is_valid_password(const string&) { return false; }
 Authenticator::~Authenticator() {}
 
 #endif // ENABLE_MYSQL
