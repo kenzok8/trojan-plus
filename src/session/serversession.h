@@ -24,12 +24,14 @@
 #define _SERVERSESSION_H_
 
 #include <boost/asio/ssl.hpp>
+#include <deque>
 #include <string_view>
 
 #include "core/authenticator.h"
 #include "core/pipeline.h"
 #include "core/utils.h"
 #include "pipelinesession.h"
+#include "proto/padding.h"
 #include "socketsession.h"
 
 class Service;
@@ -59,6 +61,14 @@ class ServerSession : public SocketSession {
     using PipelineSessionRef = std::weak_ptr<Session>;
     PipelineSessionRef pipeline_session;
     bool has_queried_out;
+
+    s2::Encoder padding_encoder;
+    s2::Decoder padding_decoder;
+    std::deque<std::string> padding_flushes;
+    bool padded{false};
+    bool padding_finish{false};
+    bool padding_sent_data{false};
+    void write_padding_flush();
 
     friend class PipelineSession;
     void in_async_read();

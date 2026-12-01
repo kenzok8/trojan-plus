@@ -33,7 +33,7 @@ int TrojanRequest::parse(const std::string_view& data) {
     }
     password = data.substr(0, first);
     payload  = data.substr(first + 2);
-    if (payload.length() == 0 || (payload[0] != CONNECT && payload[0] != UDP_ASSOCIATE)) {
+    if (payload.length() == 0 || (payload[0] != CONNECT && payload[0] != UDP_ASSOCIATE && payload[0] != CONNECT_PADDED)) {
         return -1;
     }
     command            = static_cast<Command>(payload[0]);

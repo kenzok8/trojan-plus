@@ -26,6 +26,7 @@
 #include <boost/asio/ssl.hpp>
 #include <string_view>
 
+#include "clientpadding.h"
 #include "core/pipeline.h"
 #include "core/utils.h"
 #include "socketsession.h"
@@ -52,6 +53,10 @@ class ClientSession : public SocketSession {
 
     boost::asio::streambuf out_write_buf;
     boost::asio::streambuf udp_data_buf;
+
+    ClientPadding padding;
+    bool padding_request{false};
+    bool padding_retry_pending{false};
 
   protected:
     void in_async_read();

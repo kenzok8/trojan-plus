@@ -26,6 +26,7 @@ where:
     o  CMD
         o  CONNECT X'01'
         o  UDP ASSOCIATE X'03'
+        o  CONNECT_PADDED X'05'
     o  ATYP address type of following address
         o  IP V4 address: X'01'
         o  DOMAINNAME: X'03'
@@ -35,6 +36,22 @@ where:
 ```
 
 More information on `SOCKS5` requests can be found [here](https://tools.ietf.org/html/rfc1928).
+
+If the connection is a `CONNECT_PADDED`, the request header above is unchanged except for command X'05'. The payload in each direction starts with frames:
+
+```
++------+--------+----------+
+| Type | Length | Payload  |
++------+--------+----------+
+|  1   |   2    | Variable |
++------+--------+----------+
+```
+
+`Length` is the payload length in network octet order. DATA (type 0) carries application bytes; PAD (type 1) carries random bytes that the receiver discards. Frame payloads must not exceed 1447 bytes. END (type 2) must have zero length and ends framing in that direction only: all following bytes are raw application data, not frames. Unknown types, invalid lengths and a stream ending inside a frame are errors. After the request is decoded, servers also accept client EOF at a frame boundary without END, so short sessions can close before exhausting the padding budget. END is still required to switch to raw application bytes.
+
+Each direction has independent limits: `ssl.padding_bytes` defaults to 16384 real DATA bytes (excluding headers and padding), and `ssl.padding_flushes` defaults to 8 flushes, including a request-prefix-only flush. The first limit reached puts END inside the final padded flush. A byte budget of 0 ends framing immediately; a flush cap of 0 disables only that cap. Padded flushes use uniformly random sizes from 900 through 1450 bytes without adding delay; an empty-input END and subsequent raw writes are exempt. The first client flush includes the unframed Trojan request header before the frames. These are write sizes, not guaranteed TLS record or network packet sizes.
+
+Both ends must be upgraded to benefit from padding. With `ssl.padding` enabled (the default), a client remembers capability per server for the process lifetime and can retry once using legacy CONNECT X'01' against an old server, before receiving application data. The retry replays at most 64 KiB of pre-response application data held in memory; exceeding that cap disables retry for that session. Pipeline sessions do not support padding. CONNECT X'01' and UDP ASSOCIATE X'03' keep their existing wire formats. See [Config](config) for padding settings.
 
 If the connection is a `UDP ASSOCIATE`, then each `UDP` packet has the following format:
 

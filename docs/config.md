@@ -21,6 +21,9 @@ In this page, we will look at the config file of trojan. Trojan uses [`JSON`](ht
         "verify": true,
         "verify_hostname": true,
         "cert": "",
+        "padding": true,
+        "padding_bytes": 16384,
+        "padding_flushes": 8,
         "cipher": "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-SHA:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:DHE-RSA-AES128-SHA:DHE-RSA-AES256-SHA:AES128-SHA:AES256-SHA:DES-CBC3-SHA",
         "cipher_tls13": "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384",
         "sni": "",
@@ -53,6 +56,9 @@ In this page, we will look at the config file of trojan. Trojan uses [`JSON`](ht
     - `verify`: whether to verify `SSL` certificate **STRONGLY RECOMMENDED**
     - `verify_hostname`: whether to verify `SSL` hostname (specified in the `sni` field) **STRONGLY RECOMMENDED**
     - `cert`: if `verify` is set to `true`, the same certificate used by the server or a collection of `CA` certificates could be provided. If you leave this field blank, `OpenSSL` will try to look for a system `CA` store and will be likely to fail. Certificates can be retrieved with [this simple Python script](https://github.com/trojan-gfw/trojan/blob/master/scripts/getcert.py).
+    - `padding`: enables the padded CONNECT command for client TCP sessions; defaults to `true`. Pipeline sessions retain their existing framing. Unsupported servers are remembered for the process lifetime and retried once with legacy CONNECT. Retry preserves up to 64 KiB of pre-response application data in memory, with no replay file I/O. Larger uploads continue normally but disable retry for that session and log one INFO line; if the server is legacy, that session fails and later sessions use legacy CONNECT.
+    - `padding_bytes`: real-data budget per direction before END switches the stream to raw bytes; defaults to `16384`, valid range `0` through `4294967295`. Servers accept padded CONNECT regardless of `padding`; `0` ends their outbound framing immediately. Each framed flush uses a random size from 900 through 1450 bytes without adding delay.
+    - `padding_flushes`: maximum padded flushes per direction, including a prefix-only flush; defaults to `8`, valid range `0` through `4294967295`. `0` disables this cap, not the byte budget. Padding ends at whichever limit is reached first, with END inside the final padded flush. Inner TLS handshakes fit within the first few flushes; later traffic stays raw to avoid bandwidth overhead from small writes.
     - `cipher`: a cipher list to send and use
     - `cipher_tls13`: a cipher list for TLS 1.3 to use
     - `sni`: the Server Name Indication field in the `SSL` handshake. If left blank, it will be set to `remote_addr`.
@@ -91,6 +97,9 @@ PROTIP: If you simply want to redirect a raw TCP connection, you can use `iptabl
         "verify": true,
         "verify_hostname": true,
         "cert": "",
+        "padding": true,
+        "padding_bytes": 16384,
+        "padding_flushes": 8,
         "cipher": "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-SHA:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:DHE-RSA-AES128-SHA:DHE-RSA-AES256-SHA:AES128-SHA:AES256-SHA:DES-CBC3-SHA",
         "cipher_tls13": "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384",
         "sni": "",
@@ -131,6 +140,9 @@ The NAT config is for transparent proxy. You'll need to [setup iptables rules](h
         "verify": true,
         "verify_hostname": true,
         "cert": "",
+        "padding": true,
+        "padding_bytes": 16384,
+        "padding_flushes": 8,
         "cipher": "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-SHA:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:DHE-RSA-AES128-SHA:DHE-RSA-AES256-SHA:AES128-SHA:AES256-SHA:DES-CBC3-SHA",
         "cipher_tls13": "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384",
         "sni": "",
@@ -167,6 +179,9 @@ The NAT config is for transparent proxy. You'll need to [setup iptables rules](h
     ],
     "log_level": 1,
     "ssl": {
+        "padding": true,
+        "padding_bytes": 16384,
+        "padding_flushes": 8,
         "cert": "/path/to/certificate.crt",
         "key": "/path/to/private.key",
         "key_password": "",
@@ -217,6 +232,9 @@ The NAT config is for transparent proxy. You'll need to [setup iptables rules](h
     - `cert`: server certificate **STRONGLY RECOMMENDED TO BE SIGNED BY A CA**. It's preferred to use the full chain certificate here instead of the certificate alone.
     - `key`: private key file for encryption
     - `key_password`: password of the private key file
+    - `padding`: client preference only; servers always accept padded CONNECT (`0x05`) regardless of this value.
+    - `padding_bytes`: outbound real-data budget for padded sessions, default `16384`; `0` sends END on the first outbound write and then uses raw bytes. DATA and random PAD frames use a one-byte type and two-byte big-endian length; END has zero length. The target-side connection is unchanged.
+    - `padding_flushes`: outbound padded-flush cap, default `8`; `0` leaves only the byte budget. The first limit reached ends padding, with END inside the final padded flush. This covers the first few inner TLS handshake flushes without padding later traffic indefinitely.
     - `cipher`: a cipher list to use
     - `cipher_tls13`: a cipher list for TLS 1.3 to use
     - `prefer_server_cipher`: whether to prefer server cipher list in a connection
