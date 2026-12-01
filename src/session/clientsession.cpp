@@ -22,6 +22,8 @@
 
 #include "clientsession.h"
 
+#include <boost/asio/post.hpp>
+
 #include "core/service.h"
 #include "core/utils.h"
 #include "proto/trojanrequest.h"
@@ -166,7 +168,18 @@ void ClientSession::out_async_read() {
         out_socket.async_read_some(
           out_read_buf.prepare(MAX_BUF_LENGTH), [this, self](const boost::system::error_code error, size_t length) {
               out_read_buf.end_read();
+              if (error == boost::asio::error::operation_aborted) {
+                  // Cancelled by retry_legacy(); the reconnect is already
+                  // posted, or destroy() is tearing the session down.
+                  return;
+              }
               if (error) {
+                  // A legacy server that rejects the padded CONNECT
+                  // typically just closes the connection: retry once in
+                  // legacy mode before giving up.
+                  if (retry_legacy()) {
+                      return;
+                  }
                   output_debug_info_ec(error);
                   destroy();
                   return;
@@ -190,6 +203,33 @@ void ClientSession::out_async_write(const string_view& data) {
         get_service()->session_async_send_to_pipeline(
           *this, PipelineRequest::DATA, data, [this, self](const boost::system::error_code error) {
               if (error) {
+                  output_debug_info_ec(error);
+                  destroy();
+                  return;
+              }
+              out_sent();
+          });
+    } else if (padding.enabled()) {
+        std::vector<std::string> flushes;
+        if (!padding.encode(data, padding_request, flushes)) {
+            // Local encode failure (e.g. the first write is not a CONNECT
+            // request): a legacy retry cannot help, destroy.
+            output_debug_info();
+            destroy();
+            return;
+        }
+        padding_request = false;
+        client_padding_write(out_socket, get_service()->get_sending_data_allocator(), std::move(flushes),
+          [this, self](const boost::system::error_code error, size_t) {
+              if (padding_retry_pending) {
+                  // retry_legacy() already posted reconnect_legacy();
+                  // this write was cancelled as part of the retry.
+                  return;
+              }
+              if (error) {
+                  if (retry_legacy()) {
+                      return;
+                  }
                   output_debug_info_ec(error);
                   destroy();
                   return;
@@ -378,6 +418,14 @@ void ClientSession::in_recv(const string_view& data) {
         }
         case FORWARD: {
             get_stat().inc_sent_len(data.length());
+            if (padding_retry_pending) {
+                // Legacy retry in flight: buffer behind the legacy request
+                // in out_write_buf; request_remote()'s callback writes the
+                // whole buffer after the reconnect. Never write to the
+                // outbound socket while the retry is pending.
+                streambuf_append(out_write_buf, data);
+                break;
+            }
             out_async_write(data);
             break;
         }
@@ -405,6 +453,11 @@ void ClientSession::in_sent() {
             break;
         }
         case FORWARD: {
+            if (padding_retry_pending) {
+                // Legacy retry in flight; request_remote()'s callback
+                // restarts the outbound read after the reconnect.
+                break;
+            }
             out_async_read();
             break;
         }
@@ -421,6 +474,15 @@ void ClientSession::in_sent() {
 void ClientSession::request_remote() {
     auto self = shared_from_this();
     auto cb   = [this, self]() {
+        // S2 padding is negotiated per outbound connection, against the
+        // trojan server (not the final destination). Disabled under
+        // pipeline/UDP, where the fork has no padded path.
+        padding.begin(get_config().get_remote_addr(), get_config().get_remote_port(),
+          !get_pipeline_component().is_using_pipeline() && !is_udp_forward_session() &&
+            get_config().get_ssl().padding,
+          get_config().get_ssl().padding_bytes, get_config().get_ssl().padding_flushes);
+        padding_request = true;
+
         boost::system::error_code ec;
         if (is_udp_forward_session()) {
             if (!first_packet_recv) {
@@ -446,11 +508,90 @@ void ClientSession::request_remote() {
     }
 }
 
+bool ClientSession::retry_legacy() {
+    std::string request;
+    if (status == DESTROY || !padding.fallback(request)) {
+        return false;
+    }
+    if (request.empty()) {
+        // fallback() succeeded but captured no CONNECT header (the first
+        // write never encoded): there is nothing valid to resend.
+        return false;
+    }
+    out_write_buf.consume(out_write_buf.size());
+    streambuf_append(out_write_buf, request);
+    padding_retry_pending = true;
+
+    // Cancel any outbound operation still in flight (read and/or padded
+    // write). Their handlers see padding_retry_pending and return without
+    // touching the socket. The reconnect below is posted after the
+    // cancel, so on the single-threaded io_context it runs only after
+    // those handlers have finished and the socket is idle.
+    boost::system::error_code ec;
+    if (out_socket.next_layer().is_open()) {
+        out_socket.next_layer().cancel(ec);
+    }
+    auto self = shared_from_this();
+    boost::asio::post(get_service()->get_io_context(), [this, self]() { reconnect_legacy(); });
+    return true;
+}
+
+void ClientSession::reconnect_legacy() {
+    if (!padding_retry_pending || status == DESTROY) {
+        return;
+    }
+    padding_retry_pending = false;
+
+    // An ssl::stream cannot handshake twice, so the value member cannot
+    // be reused: move-assign a fresh SSLSocket over it (the Service owns
+    // the ssl::context, so the new stream stays valid). No header change
+    // is needed for this: the member stays a value, only its contents
+    // are replaced. padding.begin() runs again in request_remote()'s
+    // callback, but ClientPadding::begin() keeps padding disabled after
+    // the fallback (retried), so the resend goes out legacy.
+    boost::system::error_code ec;
+    if (out_socket.next_layer().is_open()) {
+        out_socket.next_layer().shutdown(tcp::socket::shutdown_both, ec);
+        out_socket.next_layer().close(ec);
+    }
+    out_socket = SSLSocket(get_service()->get_io_context(), get_service()->get_ssl_context());
+    get_config().prepare_ssl_reuse(out_socket);
+    status = CONNECT;
+    // out_write_buf still holds the legacy request (plus any client data
+    // buffered while the retry was pending); request_remote() writes it
+    // after the new handshake.
+    request_remote();
+}
+
 void ClientSession::out_recv(const string_view& data, size_t ack_count) {
     _write_data_to_file_DEBUG("ClientSession::out_recv session_id: " + to_string(get_session_id()) +
                               " length: " + to_string(data.length()) + " checksum: " + to_string(get_checksum(data)));
     _write_data_to_file_DEBUG(get_session_id(), "ClientSession_out_recv", data);
+    if (padding_retry_pending) {
+        // Read that completed while a retry was being set up: the data
+        // belongs to the abandoned padded attempt and is discarded (the
+        // legacy resend gets a fresh response). The reconnect is already
+        // posted by retry_legacy().
+        return;
+    }
     if (status == FORWARD) {
+        if (padding.enabled()) {
+            std::string plain;
+            if (!padding.decode(data, plain)) {
+                if (!retry_legacy()) {
+                    destroy();
+                }
+                return;
+            }
+            if (plain.empty()) {
+                // Padding-only frame: no plaintext yet, keep reading.
+                out_async_read();
+                return;
+            }
+            get_stat().inc_recv_len(plain.length());
+            in_async_write(plain, ack_count);
+            return;
+        }
         get_stat().inc_recv_len(data.length());
         in_async_write(data, ack_count);
     } else if (status == UDP_FORWARD) {

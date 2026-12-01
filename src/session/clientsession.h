@@ -26,6 +26,7 @@
 #include <boost/asio/ssl.hpp>
 #include <string_view>
 
+#include "clientpadding.h"
 #include "core/pipeline.h"
 #include "core/utils.h"
 #include "socketsession.h"
@@ -53,6 +54,10 @@ class ClientSession : public SocketSession {
     boost::asio::streambuf out_write_buf;
     boost::asio::streambuf udp_data_buf;
 
+    ClientPadding padding;
+    bool padding_request{false};
+    bool padding_retry_pending{false};
+
   protected:
     void in_async_read();
     void in_async_write(const std::string_view& data, size_t ack_count = 0);
@@ -70,6 +75,8 @@ class ClientSession : public SocketSession {
 
     bool prepare_session();
     void request_remote();
+    bool retry_legacy();
+    void reconnect_legacy();
 
     _define_simple_getter_setter(Status, status) _define_simple_getter_setter(bool, first_packet_recv);
     _define_getter(boost::asio::ip::tcp::socket&, in_socket) _define_getter(boost::asio::streambuf&, out_write_buf);

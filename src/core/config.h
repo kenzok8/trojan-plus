@@ -73,6 +73,9 @@ class Config {
         std::string plain_http_response;
         std::string curves;
         std::string dhparam;
+        bool padding;
+        uint32_t padding_bytes;
+        uint32_t padding_flushes;
     };
     using TCPConfig = struct {
         bool prefer_ipv4;
