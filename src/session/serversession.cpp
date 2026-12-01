@@ -111,7 +111,15 @@ void ServerSession::in_async_read() {
           [this](const string_view& data, size_t ack_count) { in_recv(data, ack_count); });
     } else {
         in_read_buf.begin_read(__FILE__, __LINE__);
-        in_read_buf.consume_all();
+        // While the handshake header may still be split across reads, keep
+        // bytes already received: in_recv re-parses the accumulated buffer
+        // and the buffer is only cleared once the header is complete (or the
+        // peer is judged non-trojan and falls back to ALPN). In
+        // FORWARD/UDP_FORWARD each read is fresh data and the buffer is
+        // cleared as before. This mirrors upstream's request_buf.
+        if (status != HANDSHAKE || has_queried_out) {
+            in_read_buf.consume_all();
+        }
         auto self = shared_from_this();
         in_socket->async_read_some(
           in_read_buf.prepare(MAX_BUF_LENGTH), [this, self](const boost::system::error_code error, size_t length) {
@@ -316,6 +324,93 @@ void ServerSession::out_udp_async_write(const string_view& data, const udp::endp
       });
 }
 
+namespace {
+
+// Classify the bytes buffered so far as a trojan request header.
+// Returns 1 if the header is complete (TrojanRequest::parse will succeed),
+// 0 if the bytes are a plausible prefix of a trojan header and more bytes
+// may complete it, and -1 if the bytes can never be a trojan header.
+// Fork parse() returns -1 for both "incomplete" and "invalid", so in_recv
+// must not treat a bare -1 as "not trojan": a header split across TLS
+// records would otherwise fall back to ALPN and the session would die.
+// This mirrors upstream parse(), which returns 0 for incomplete input.
+//
+// "Plausible prefix" is structural, and a trojan password on the wire is
+// always the lowercase-hex SHA224 digest (config stores SHA224(p), and
+// Authenticator::is_valid_password likewise requires 56 lowercase hex
+// chars), so a non-hex password prefix is definitely not trojan:
+//   - no CRLF yet: prefix must be hex and at most MAX_PASSWORD_LENGTH
+//     (a trailing '\r' may be split across reads, so it is tolerated);
+//   - CRLF present: password must be hex and at most MAX_PASSWORD_LENGTH;
+//   - command byte must be CONNECT / UDP_ASSOCIATE / CONNECT_PADDED;
+//   - address type must be IPv4 / IPv6 / DOMAINNAME, with a non-zero
+//     domain length; a shortfall in address bytes, port bytes, or the
+//     trailing CRLF is "incomplete", a wrong byte there is "invalid".
+// The wait is bounded: a complete header is at most MAX_PASSWORD_LENGTH
+// + 264 bytes (password + CRLF + cmd + atyp + len + 255-byte domain + port
+// + CRLF), and the hex/length checks force anything longer or non-hex to
+// -1, so a non-trojan peer can neither hold the session open nor grow the
+// buffer without bound; it falls back to ALPN (e.g. "GET /..." is non-hex
+// before any CRLF, and with a CRLF present its command byte is invalid).
+int classify_trojan_header(const std::string_view& data) {
+    size_t first = data.find("\r\n");
+    if (first == std::string::npos) {
+        std::string_view prefix = data;
+        if (!prefix.empty() && prefix.back() == '\r') {
+            prefix.remove_suffix(1); // CRLF may be split across reads.
+        }
+        if (prefix.size() > (size_t)Config::MAX_PASSWORD_LENGTH ||
+            prefix.find_first_not_of("0123456789abcdef") != std::string_view::npos) {
+            return -1;
+        }
+        return 0;
+    }
+    if (first > (size_t)Config::MAX_PASSWORD_LENGTH ||
+        data.substr(0, first).find_first_not_of("0123456789abcdef") != std::string_view::npos) {
+        return -1;
+    }
+    std::string_view payload = data.substr(first + 2);
+    if (payload.empty()) {
+        return 0;
+    }
+    uint8_t command = static_cast<uint8_t>(payload[0]);
+    if (command != TrojanRequest::CONNECT && command != TrojanRequest::UDP_ASSOCIATE &&
+        command != TrojanRequest::CONNECT_PADDED) {
+        return -1;
+    }
+    if (payload.size() < 2) {
+        return 0; // Address type not arrived yet.
+    }
+    uint8_t atyp = static_cast<uint8_t>(payload[1]);
+    size_t address_len = 0;
+    switch (atyp) {
+        case SOCKS5Address::IPv4: address_len = 7; break;
+        case SOCKS5Address::IPv6: address_len = 19; break;
+        case SOCKS5Address::DOMAINNAME:
+            if (payload.size() < 3) {
+                return 0; // Domain length not arrived yet.
+            }
+            if (static_cast<uint8_t>(payload[2]) == 0) {
+                return -1;
+            }
+            address_len = 4 + static_cast<uint8_t>(payload[2]);
+            break;
+        default: return -1;
+    }
+    if (payload.size() < address_len + 1) {
+        return 0; // Address/port bytes not fully arrived yet.
+    }
+    if (payload.length() < address_len + 3) {
+        return 0; // Trailing CRLF not fully arrived yet.
+    }
+    if (payload.substr(address_len + 1, 2) != "\r\n") {
+        return -1;
+    }
+    return 1;
+}
+
+} // namespace
+
 void ServerSession::in_recv(const string_view& data, size_t ack_count) {
     _log_with_date_time_DEBUG("ServerSession::in_recv session_id: " + to_string(get_session_id()) +
                               " length: " + to_string(data.length()) + " checksum: " + to_string(get_checksum(data)));
@@ -330,6 +425,19 @@ void ServerSession::in_recv(const string_view& data, size_t ack_count) {
         }
 
         TrojanRequest req;
+        // A split header also fails parse (fork parse returns -1 for
+        // incomplete input), so only wait when the bytes so far are a
+        // plausible trojan-header prefix. Pipeline packets are length-framed
+        // and already carry a complete header, so a parse failure there is
+        // genuinely invalid and keeps the old immediate ALPN fallback.
+        if (classify_trojan_header(data) == 0 && !get_pipeline_component().is_using_pipeline() &&
+            data.size() <= (size_t)Config::MAX_PASSWORD_LENGTH + 264) {
+            _log_with_endpoint_DEBUG(get_in_endpoint(),
+              "session_id: " + to_string(get_session_id()) + " waiting for complete trojan header (" +
+                to_string(data.size()) + " bytes buffered)");
+            in_async_read();
+            return;
+        }
         bool use_alpn = req.parse(data) == -1;
         if (!use_alpn) {
             auto password_iterator = get_config().get_password().find(req.password);
