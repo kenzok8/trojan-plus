@@ -648,11 +648,12 @@ string Config::SHA224(const string& message) {
     }
 
     if (digest_len * 2 >= MAX_PASSWORD_LENGTH) {
+        EVP_MD_CTX_free(ctx);
         throw runtime_error("[sha224] password length is too large");
     }
 
     for (unsigned int i = 0; i < digest_len; ++i) {
-        sprintf((mdString + (i << 1)), "%02x", (unsigned int)digest[i]);
+        snprintf((mdString + (i << 1)), sizeof(mdString) - (i << 1), "%02x", (unsigned int)digest[i]);
     }
     gsl::at(mdString, digest_len << 1) = '\0';
     EVP_MD_CTX_free(ctx);

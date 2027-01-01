@@ -202,16 +202,21 @@ if (ANDROID)
     target_link_libraries(trojan ${ANDROID_MY_LIBS_LIBRARIES})
 else()
     # Boost.System is header-only (since 1.69; stub lib removed in 1.89) — don't require it as a component.
-    find_package(Boost 1.66.0 REQUIRED COMPONENTS program_options)
-    include_directories(${Boost_INCLUDE_DIR})
-    target_link_libraries(trojan ${Boost_LIBRARIES})
+    # CMP0167 NEW: prefer Boost's own config package; the FindBoost module is
+    # gone in CMake 4.x (Alpine 3.25 / Ubuntu 26.04 ship CMake 4.x), and the
+    # legacy Boost_INCLUDE_DIR/Boost_LIBRARIES variables are not guaranteed
+    # in config mode. Link the imported targets instead.
+    if(POLICY CMP0167)
+        cmake_policy(SET CMP0167 NEW)
+    endif()
+    find_package(Boost 1.72.0 REQUIRED COMPONENTS program_options)
+    target_link_libraries(trojan Boost::program_options)
     if(MSVC)
         add_definitions(-DBOOST_DATE_TIME_NO_LIB)
     endif()
 
     find_package(OpenSSL 3.0 REQUIRED)
-    include_directories(${OPENSSL_INCLUDE_DIR})
-    target_link_libraries(trojan ${OPENSSL_LIBRARIES})
+    target_link_libraries(trojan OpenSSL::SSL OpenSSL::Crypto)
 endif()
 
 if(OPENSSL_VERSION VERSION_GREATER_EQUAL 1.1.1)
